@@ -3,6 +3,7 @@ import io
 import os
 import unittest
 from contextlib import redirect_stdout
+from types import SimpleNamespace
 from unittest import mock
 
 # Importing editoi initialises an SDK client but does not make API requests.
@@ -115,12 +116,14 @@ class AstraModelSelectionTests(unittest.TestCase):
             editoi._create_initial_response("manuscript", "question", "cache-key")
             initial = fake_client.responses.create.call_args.kwargs
             self.assertEqual(initial["model"], model)
+            self.assertEqual(initial["max_output_tokens"], 16000)
             self.assertEqual(initial["input"][0]["content"][0]["prompt_cache_breakpoint"], {"mode": "explicit"})
             self.assertEqual(initial["prompt_cache_options"], {"mode": "explicit", "ttl": "30m"})
             self.assertEqual(initial["prompt_cache_key"], "cache-key")
             editoi._create_followup_response("response-id", "follow-up", "cache-key")
             followup = fake_client.responses.create.call_args.kwargs
             self.assertEqual(followup["model"], model)
+            self.assertEqual(followup["max_output_tokens"], 16000)
             self.assertEqual(followup["previous_response_id"], "response-id")
             self.assertEqual(followup["prompt_cache_options"], initial["prompt_cache_options"])
             self.assertEqual(followup["prompt_cache_key"], "cache-key")
@@ -150,6 +153,132 @@ class AstraModelSelectionTests(unittest.TestCase):
                 candidates = editoi._candidate_models()
                 self.assertEqual(candidates[0], model)
                 self.assertEqual(candidates[1:], editoi.MODEL_FALLBACKS)
+
+
+class ModelResponseLimitTests(unittest.TestCase):
+    ASTRA_MODELS = ("gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra")
+    DEFAULT_MODELS = (*editoi.MODEL_FALLBACKS, "gpt-6.2-sol", "gpt-6.1-astra", "unknown-model")
+
+    @staticmethod
+    def response(output_tokens, status="incomplete", reason="max_output_tokens", response_id="response-id"):
+        return SimpleNamespace(
+            id=response_id,
+            output_text="Visible text",
+            status=status,
+            incomplete_details=SimpleNamespace(reason=reason) if reason else None,
+            usage=SimpleNamespace(output_tokens=output_tokens),
+        )
+
+    def test_limits_for_all_known_astras_and_default_models(self):
+        for model in self.ASTRA_MODELS:
+            with self.subTest(model=model):
+                self.assertEqual(editoi._response_limits(model), (16000, 2))
+        for model in self.DEFAULT_MODELS:
+            with self.subTest(model=model):
+                self.assertEqual(editoi._response_limits(model), (4000, 10))
+
+    def test_initial_and_followup_requests_use_correct_model_limit(self):
+        for model, expected in (("gpt-5.6-sol", 4000), *[(m, 16000) for m in self.ASTRA_MODELS]):
+            fake_client = mock.Mock()
+            with (
+                self.subTest(model=model),
+                mock.patch.object(editoi, "MODEL", model),
+                mock.patch.object(editoi, "ACTIVE_MODEL", None),
+                mock.patch.object(editoi, "client", fake_client),
+                redirect_stdout(io.StringIO()),
+            ):
+                editoi._create_initial_response("book", "question", "key")
+                editoi._create_followup_response("response-id", "follow-up", "key")
+                self.assertEqual(
+                    [call.kwargs["max_output_tokens"] for call in fake_client.responses.create.call_args_list],
+                    [expected, expected],
+                )
+                self.assertEqual(
+                    [call.kwargs["model"] for call in fake_client.responses.create.call_args_list],
+                    [model, model],
+                )
+
+    def test_near_limit_heuristic_uses_active_model_not_requested_model(self):
+        for model, limit in (("gpt-5.6-sol", 4000), ("gpt-6.3-astra", 16000)):
+            with (
+                self.subTest(model=model),
+                mock.patch.object(editoi, "MODEL", "gpt-6.3-astra"),
+                mock.patch.object(editoi, "ACTIVE_MODEL", model),
+            ):
+                self.assertFalse(editoi._should_continue(self.response(limit - 51, "completed", None), 0))
+                self.assertTrue(editoi._should_continue(self.response(limit - 50, "completed", None), 0))
+                self.assertTrue(editoi._should_continue(self.response(limit), 0))
+                self.assertFalse(editoi._should_continue(self.response(limit, "incomplete", "content_filter"), 0))
+
+    def test_automatic_followups_stop_at_model_limit_for_new_and_manual_questions(self):
+        for model, limit, max_followups in (("gpt-5.6-sol", 4000, 10), ("gpt-6.3-astra", 16000, 2)):
+            for previous_id in (None, "previous-id"):
+                fake_client = mock.Mock()
+                fake_client.responses.create.side_effect = [
+                    self.response(limit, response_id=f"response-{i}") for i in range(max_followups + 1)
+                ]
+                output = io.StringIO()
+                with (
+                    self.subTest(model=model, previous_id=previous_id),
+                    mock.patch.object(editoi, "MODEL", model),
+                    mock.patch.object(editoi, "ACTIVE_MODEL", model),
+                    mock.patch.object(editoi, "client", fake_client),
+                    redirect_stdout(output),
+                ):
+                    answer, last_id = editoi.ask_question("book", "question", "key", previous_id)
+                    self.assertEqual(last_id, f"response-{max_followups}")
+                    self.assertEqual(answer.count("Visible text"), max_followups + 1)
+                    calls = fake_client.responses.create.call_args_list
+                    self.assertEqual(len(calls), max_followups + 1)
+                    self.assertTrue(all(call.kwargs["max_output_tokens"] == limit for call in calls))
+                    self.assertEqual(calls[0].kwargs.get("previous_response_id"), previous_id)
+                    self.assertIn("Automatic continuation limit reached", output.getvalue())
+
+    def test_real_request_fallback_uses_default_limits_for_entire_chain(self):
+        class ModelNotFound(Exception):
+            pass
+
+        fake_client = mock.Mock()
+        fake_client.responses.create.side_effect = [
+            ModelNotFound("Astra unavailable"),
+            *[self.response(4000, response_id=f"fallback-{i}") for i in range(11)],
+        ]
+        with (
+            mock.patch.object(editoi, "MODEL", "gpt-6.3-astra"),
+            mock.patch.object(editoi, "ACTIVE_MODEL", "gpt-6.3-astra"),
+            mock.patch.object(editoi, "NotFoundError", ModelNotFound),
+            mock.patch.object(editoi, "client", fake_client),
+            redirect_stdout(io.StringIO()),
+        ):
+            _, last_id = editoi.ask_question("book", "question", "key")
+            self.assertEqual(editoi.ACTIVE_MODEL, editoi.DEFAULT_MODEL)
+            self.assertEqual(last_id, "fallback-10")
+        calls = fake_client.responses.create.call_args_list
+        self.assertEqual(len(calls), 12)
+        self.assertEqual(calls[0].kwargs["max_output_tokens"], 16000)
+        self.assertEqual(calls[0].kwargs["model"], "gpt-6.3-astra")
+        self.assertTrue(all(call.kwargs["max_output_tokens"] == 4000 for call in calls[1:]))
+        self.assertTrue(all(call.kwargs["model"] == editoi.DEFAULT_MODEL for call in calls[1:]))
+
+    def test_startup_fallback_uses_default_limits_from_first_request(self):
+        class ModelNotFound(Exception):
+            pass
+
+        fake_client = mock.Mock()
+        fake_client.models.retrieve.side_effect = [ModelNotFound("Astra unavailable"), object()]
+        fake_client.responses.create.return_value = self.response(1000, "completed", None)
+        with (
+            mock.patch.object(editoi, "MODEL", "gpt-6.3-astra"),
+            mock.patch.object(editoi, "ACTIVE_MODEL", None),
+            mock.patch.object(editoi, "NotFoundError", ModelNotFound),
+            mock.patch.object(editoi, "client", fake_client),
+            redirect_stdout(io.StringIO()),
+        ):
+            editoi._select_startup_model()
+            editoi.ask_question("book", "question", "key")
+        fake_client.responses.create.assert_called_once()
+        self.assertEqual(fake_client.responses.create.call_args.kwargs["model"], editoi.DEFAULT_MODEL)
+        self.assertEqual(fake_client.responses.create.call_args.kwargs["max_output_tokens"], 4000)
 
 
 if __name__ == "__main__":
