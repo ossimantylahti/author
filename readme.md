@@ -145,24 +145,19 @@ Mallin voi valita kolmella tavalla. Etusijajärjestys on:
 2. ympäristömuuttuja `OPENAI_MODEL`;
 3. koodin oletus `gpt-5.6-sol`.
 
-**Tällä hetkellä dokumentoitu Astra-malli on `gpt-6-astra`.**
-OpenAI:n malliluettelossa on 13.11.2026 myös `gpt-6.1-sol` ja
-`gpt-6.1-terra`, mutta ei `gpt-6.1-astra`- tai `gpt-6.2-astra`-malleja.
-Versioituja Astra-tunnuksia ei siis voi vielä käyttää API:ssa.
+**Dokumentoidut Astra-mallit ovat `gpt-6-astra`, `gpt-6.2-astra` ja
+`gpt-6.3-astra`.** GPT-6.3 Astra julkaistiin API:ssa 11.12.2026.
 
 ```bash
 python3 editoi.py --model=gpt-6-astra manuscript.docx
+python3 editoi.py --model=gpt-6.2-astra manuscript.docx
+python3 editoi.py --model=gpt-6.3-astra manuscript.docx
 python3 editoi.py --model=gpt-6.1-sol manuscript.docx
 ```
 
-`gpt-6.1-astra` ja `gpt-6.2-astra` ovat **ennakoivia valintoja**, eivät
-vahvistettuja OpenAI-mallitunnuksia. Ne voi edelleen antaa
-`--model`-parametrilla, jos OpenAI myöhemmin julkaisee juuri nämä tunnukset.
-
-```bash
-python3 editoi.py --model=gpt-6.1-astra manuscript.docx
-python3 editoi.py --model=gpt-6.2-astra manuscript.docx
-```
+`gpt-6.1-astra` on edelleen **ennakoiva valinta**, ei vahvistettu
+OpenAI-mallitunnus. Sen voi antaa `--model`-parametrilla, jos OpenAI
+myöhemmin julkaisee juuri tämän tunnuksen.
 
 Skripti tarkistaa mallin saatavuuden `models.retrieve()`-kutsulla.
 Jos API palauttaa `NotFound`-virheen (mallitunnusta ei löydy tai
@@ -177,8 +172,8 @@ python3 editoi.py --select-model manuscript.docx
 ```
 
 Valitsimessa ovat nykyinen määritelty malli, `gpt-5.6-sol`,
-`gpt-6-astra` sekä ennakoivat `gpt-6.1-astra` ja `gpt-6.2-astra`.
-Julkaisemattomat Astra-versiot on merkitty valikkoon erikseen.
+`gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.3-astra` sekä
+ennakoiva `gpt-6.1-astra`, joka on merkitty valikkoon julkaisemattomaksi.
 Enter säilyttää nykyisen mallin. `--select-model` on valinnainen,
 eikä valikko avaudu normaalisti.
 
@@ -201,7 +196,7 @@ gpt-5.2
 gpt-4
 ```
 
-Astra-mallit (`gpt-6-astra`, `gpt-6.1-astra` ja `gpt-6.2-astra`) eivät ole automaattisia fallback-malleja, vaan ne valitaan eksplisiittisesti `--model`- tai `--select-model`-valinnalla.
+Astra-mallit (`gpt-6-astra`, `gpt-6.1-astra`, `gpt-6.2-astra` ja `gpt-6.3-astra`) eivät ole automaattisia fallback-malleja, vaan ne valitaan eksplisiittisesti `--model`- tai `--select-model`-valinnalla.
 
 ## Interaktiiviset komennot
 
