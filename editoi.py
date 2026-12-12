@@ -178,14 +178,18 @@ MODEL_FALLBACKS = [
     "gpt-4",
 ]
 
-# Max output per single API call. 4000 is a compromise between room for a
-# manuscript analysis and the timeout risk of very large output budgets.
-MAX_OUTPUT_TOKENS = 4000
+# Preserve the proven per-request limit and continuation count for GPT-5.6
+# and any other model without an explicitly configured response budget.
+DEFAULT_MAX_OUTPUT_TOKENS = 4000
+DEFAULT_MAX_AUTO_FOLLOWUPS = 10
 
-# How many automatic follow-up continuations to request at most.
-MAX_AUTO_FOLLOWUPS = 10
+# Released GPT-6 Astra models can produce longer answers per call. Bound
+# automatic continuations so a single analysis still has a similar total cap.
+ASTRA_MODEL_IDS = frozenset(("gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"))
+ASTRA_MAX_OUTPUT_TOKENS = 16000
+ASTRA_MAX_AUTO_FOLLOWUPS = 2
 
-# If the model produces at least (MAX_OUTPUT_TOKENS - threshold), assume it may
+# If output approaches the active model's per-request limit, assume it may
 # have hit the ceiling when no explicit incomplete reason is available.
 CONTINUE_THRESHOLD_TOKENS = 50
 
@@ -511,6 +515,13 @@ def make_prompt_cache_key(instructions: str, static_material: str) -> str:
     return f"manuscript:{digest[:40]}"
 
 
+def _response_limits(model_name: str) -> Tuple[int, int]:
+    """Return (max output tokens per request, max automatic follow-ups)."""
+    if model_name in ASTRA_MODEL_IDS:
+        return ASTRA_MAX_OUTPUT_TOKENS, ASTRA_MAX_AUTO_FOLLOWUPS
+    return DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MAX_AUTO_FOLLOWUPS
+
+
 def _candidate_models() -> List[str]:
     """Return primary model plus unique fallbacks in order."""
     ordered = [MODEL, *MODEL_FALLBACKS]
@@ -724,13 +735,19 @@ def _create_initial_response(
         )
 
     for model_name in models_to_try:
-        print(f"[DEBUG] Trying model for real request: '{model_name}'...", flush=True)
+        max_output_tokens, max_auto_followups = _response_limits(model_name)
+        print(
+            f"[DEBUG] Trying model for real request: '{model_name}' "
+            f"(max_output_tokens={max_output_tokens}, "
+            f"max_auto_followups={max_auto_followups})...",
+            flush=True,
+        )
 
         request_args: Dict[str, Any] = {
             "model": model_name,
             "instructions": EDITOR_INSTRUCTIONS,
             "input": _initial_input_payload(model_name, static_material, question),
-            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "max_output_tokens": max_output_tokens,
             "store": True,
         }
         request_args.update(_cache_request_options(model_name, cache_key))
@@ -766,6 +783,7 @@ def _create_followup_response(
     if not ACTIVE_MODEL:
         raise RuntimeError("No active model exists for a follow-up request.")
 
+    max_output_tokens, _ = _response_limits(ACTIVE_MODEL)
     request_args: Dict[str, Any] = {
         "model": ACTIVE_MODEL,
         "previous_response_id": previous_response_id,
@@ -777,7 +795,7 @@ def _create_followup_response(
                 "content": content,
             }
         ],
-        "max_output_tokens": MAX_OUTPUT_TOKENS,
+        "max_output_tokens": max_output_tokens,
         "store": True,
     }
     request_args.update(_cache_request_options(ACTIVE_MODEL, cache_key))
@@ -809,7 +827,8 @@ def _call_followup(
 
 def _should_continue(response, followups_used_now: int) -> bool:
     """Continue only when output budget exhaustion is explicit or very likely."""
-    if followups_used_now >= MAX_AUTO_FOLLOWUPS:
+    max_output_tokens, max_auto_followups = _response_limits(ACTIVE_MODEL or MODEL)
+    if followups_used_now >= max_auto_followups:
         return False
 
     status = getattr(response, "status", None)
@@ -823,7 +842,7 @@ def _should_continue(response, followups_used_now: int) -> bool:
 
     output_tokens = _safe_get_usage_value(response, "output_tokens")
     visible_text = response.output_text or ""
-    threshold = MAX_OUTPUT_TOKENS - CONTINUE_THRESHOLD_TOKENS
+    threshold = max_output_tokens - CONTINUE_THRESHOLD_TOKENS
 
     return (
         bool(visible_text.strip())
@@ -908,7 +927,23 @@ def ask_question(
             f"followups_used={followups_used}."
         )
 
-    print(f"[DEBUG] Done. followups_used={followups_used}.", flush=True)
+    _, max_auto_followups = _response_limits(ACTIVE_MODEL or MODEL)
+    if followups_used >= max_auto_followups and (
+        _incomplete_reason(response) == "max_output_tokens"
+        or (
+            getattr(response, "status", None) == "incomplete"
+            and _incomplete_reason(response) is None
+        )
+    ):
+        print(
+            "[WARNING] Automatic continuation limit reached before the response "
+            "was completed. Use /jatka to continue manually if needed.",
+            flush=True,
+        )
+    print(
+        f"[DEBUG] Done. followups_used={followups_used}/{max_auto_followups}.",
+        flush=True,
+    )
     return full_answer, last_response_id
 
 
@@ -1030,6 +1065,11 @@ def main() -> None:
         print(f"Error: {error}", file=sys.stderr)
         sys.exit(1)
     print(_model_selection_status())
+    max_output_tokens, max_auto_followups = _response_limits(ACTIVE_MODEL or MODEL)
+    print(
+        f"Response limits: {max_output_tokens} output tokens per request, "
+        f"{max_auto_followups} automatic follow-ups."
+    )
     print("Loading input files:")
     for path in paths:
         print(f"  - {path}")
@@ -1082,6 +1122,11 @@ def main() -> None:
                 if ACTIVE_MODEL and ACTIVE_MODEL != MODEL:
                     active_text += " (fallback)"
                 print(f"Active model: {active_text}")
+                max_output_tokens, max_auto_followups = _response_limits(ACTIVE_MODEL or MODEL)
+                print(
+                    f"Response limits: {max_output_tokens} output tokens per request, "
+                    f"{max_auto_followups} automatic follow-ups."
+                )
                 print(f"OpenAI SDK: {OPENAI_SDK_VERSION}")
                 print(f"python-docx: {PYTHON_DOCX_VERSION}")
                 print(f"Prompt cache key: {cache_key}")

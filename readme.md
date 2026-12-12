@@ -198,6 +198,23 @@ gpt-4
 
 Astra-mallit (`gpt-6-astra`, `gpt-6.1-astra`, `gpt-6.2-astra` ja `gpt-6.3-astra`) eivät ole automaattisia fallback-malleja, vaan ne valitaan eksplisiittisesti `--model`- tai `--select-model`-valinnalla.
 
+## Mallikohtaiset vastausrajat
+
+| Malli | Output-tokeneita / API-kutsu | Automaattisia jatkokutsuja | Enimmäisoutput / kysymys |
+| --- | ---: | ---: | ---: |
+| `gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.3-astra` | 16 000 | 2 | 48 000 |
+| GPT-5.6 ja kaikki muut mallit | 4 000 | 10 | 44 000 |
+
+Raja koskee sekä uutta analyysia että `/jatka`-komennolla aloitettua
+vastausta. Mahdolliset automaattiset jatkokutsut lasketaan kysymyskohtaisesti.
+Output-tokenit sisältävät myös mahdolliset reasoning-tokenit; raja ei
+tarkoita, että mallin pitäisi käyttää koko budjetti. Jos Astra ei ole
+saatavilla ja skripti siirtyy fallback-malliin, käytetään fallback-mallin
+omia rajoja. Tuntemattomilla mallitunnuksilla käytetään turvallista 4 000
+tokenin oletusrajaa. Aktiiviset rajat näytetään käynnistettäessä sekä
+`/status`-komennolla. Jos automaattisten jatkokutsujen raja täyttyy ja
+vastaus jää kesken, sen voi jatkaa erikseen `/jatka`-komennolla.
+
 ## Interaktiiviset komennot
 
 Kun tiedostot on ladattu, skripti näyttää promptin:
@@ -219,7 +236,7 @@ Komennot:
 | `<prompt>` | Aloittaa uuden itsenäisen analyysin. |
 | `/uusi <prompt>` | Sama kuin tavallinen prompti: aloittaa uuden analyysin. |
 | `/jatka <prompt>` | Jatkaa viimeisimmän vastauksen samaa Responses API -ketjua. |
-| `/status` | Näyttää pyydetyn ja aktiivisen mallin, SDK-versiot ja paikallisen cache keyn. |
+| `/status` | Näyttää pyydetyn ja aktiivisen mallin, vastausrajat, SDK-versiot ja paikallisen cache keyn. |
 | `/help` | Näyttää komentojen ohjeen. |
 | `Ctrl-C` | Lopettaa ohjelman. |
 
